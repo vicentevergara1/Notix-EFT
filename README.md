@@ -25,7 +25,7 @@ Notix simula trámites notariales con **cuentas Persona y Notario**, autenticaci
 1. Una cuenta Persona crea una solicitud y adjunta un PDF de hasta 5 MB.
 2. El notario abre el PDF desde la bandeja y confirma su legibilidad antes de aprobarlo. También puede devolver la solicitud con una observación.
 3. La persona consulta la observación, puede reemplazar el PDF y reenviar la solicitud. Los cambios de estado quedan registrados en Actividad y en el detalle.
-4. La app adapta la navegación a teléfonos y pantallas anchas. La sección Feriados indica el origen de cada registro.
+4. La bandeja permite buscar por folio, tipo, descripción o PDF y combinar la búsqueda con los filtros de estado. La navegación se adapta a teléfonos y pantallas anchas.
 
 ### Arquitectura
 

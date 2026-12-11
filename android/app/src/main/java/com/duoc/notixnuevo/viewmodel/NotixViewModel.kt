@@ -21,6 +21,7 @@ import retrofit2.HttpException
 data class EstadoPantalla(
     val cargando: Boolean = false,
     val mensaje: String = "",
+    val mensajeEsExito: Boolean = false,
     val usuario: Usuario? = null,
     val tramites: List<Tramite> = emptyList(),
     val feriados: List<Feriado> = emptyList(),
@@ -46,14 +47,18 @@ class NotixViewModel(
 
     private fun ejecutar(accion: suspend () -> Unit) {
         if (estado.cargando) return
-        estado = estado.copy(cargando = true, mensaje = "")
+        estado = estado.copy(cargando = true, mensaje = "", mensajeEsExito = false)
         viewModelScope.launch {
             try {
                 accion()
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
-                estado = estado.copy(mensaje = mensajeDeError(error))
+                if (error is HttpException && error.code() == 401 && token != null) {
+                    cerrarSesion("Tu sesión venció. Ingresa nuevamente.")
+                } else {
+                    mostrarError(mensajeDeError(error))
+                }
             } finally {
                 estado = estado.copy(cargando = false)
             }
@@ -69,7 +74,7 @@ class NotixViewModel(
 
     fun login(correo: String, password: String) {
         validarCredenciales(correo, password)?.let {
-            estado = estado.copy(mensaje = it)
+            mostrarError(it)
             return
         }
         ejecutar { iniciar(repositorio.login(correo, password)) }
@@ -77,7 +82,7 @@ class NotixViewModel(
 
     fun registro(nombre: String, correo: String, password: String) {
         validarRegistro(nombre, correo, password)?.let {
-            estado = estado.copy(mensaje = it)
+            mostrarError(it)
             return
         }
         ejecutar { iniciar(repositorio.registrar(nombre, correo, password)) }
@@ -85,17 +90,21 @@ class NotixViewModel(
 
     fun salir() {
         if (estado.cargando) return
+        cerrarSesion()
+    }
+
+    private fun cerrarSesion(mensaje: String = "") {
         consultaFeriados?.cancel()
         token = null
         borradorAdjunto = null
-        estado = EstadoPantalla()
+        estado = EstadoPantalla(mensaje = mensaje)
     }
 
     private fun tokenActivo(): String = requireNotNull(token) { "Inicia sesión nuevamente." }
 
     fun cargarDatos() = ejecutar {
         val lista = repositorio.tramites(tokenActivo())
-        estado = estado.copy(tramites = lista, mensaje = "Datos actualizados")
+        estado = estado.copy(tramites = lista, mensaje = "Datos actualizados", mensajeEsExito = true)
     }
 
     fun cargarFeriados() {
@@ -121,11 +130,11 @@ class NotixViewModel(
         alGuardar: () -> Unit = {}
     ) {
         if (!esPersona(estado.usuario?.tipo_usuario.orEmpty())) {
-            estado = estado.copy(mensaje = "Solo una cuenta Persona puede crear un trámite.")
+            mostrarError("Solo una cuenta Persona puede crear un trámite.")
             return
         }
         validarTramite(tipo, descripcion)?.let {
-            estado = estado.copy(mensaje = it)
+            mostrarError(it)
             return
         }
         ejecutar {
@@ -143,15 +152,15 @@ class NotixViewModel(
         alGuardar: () -> Unit = {}
     ) {
         if (!esNotario(estado.usuario?.tipo_usuario.orEmpty())) {
-            estado = estado.copy(mensaje = "Solo el notario puede revisar trámites.")
+            mostrarError("Solo el notario puede revisar trámites.")
             return
         }
         if (nuevoEstado != "Aprobado" && nuevoEstado != "Devuelto") {
-            estado = estado.copy(mensaje = "Estado no permitido.")
+            mostrarError("Estado no permitido.")
             return
         }
         if (nuevoEstado == "Devuelto" && observacion.isBlank()) {
-            estado = estado.copy(mensaje = "Escribe una observacion para devolver el trámite.")
+            mostrarError("Escribe una observacion para devolver el trámite.")
             return
         }
         ejecutar {
@@ -167,11 +176,11 @@ class NotixViewModel(
 
     fun reenviarTramite(tramite: Tramite, descripcion: String, documento: Adjunto, alGuardar: () -> Unit) {
         if (!esTramitePropio(tramite) || tramite.estado != "Devuelto") {
-            estado = estado.copy(mensaje = "Selecciona un trámite devuelto de tu cuenta.")
+            mostrarError("Selecciona un trámite devuelto de tu cuenta.")
             return
         }
         validarTramite(tramite.tipo_tramite, descripcion)?.let {
-            estado = estado.copy(mensaje = it)
+            mostrarError(it)
             return
         }
         ejecutar {
@@ -183,14 +192,15 @@ class NotixViewModel(
 
     fun eliminarTramite(tramite: Tramite, alEliminar: () -> Unit = {}) {
         if (!esTramitePropio(tramite)) {
-            estado = estado.copy(mensaje = "No puedes eliminar este trámite.")
+            mostrarError("No puedes eliminar este trámite.")
             return
         }
         ejecutar {
             repositorio.eliminar(tokenActivo(), tramite.id)
             estado = estado.copy(
                 tramites = estado.tramites.filterNot { it.id == tramite.id },
-                mensaje = "Tramite eliminado"
+                mensaje = "Tramite eliminado",
+                mensajeEsExito = true
             )
             alEliminar()
         }
@@ -199,7 +209,11 @@ class NotixViewModel(
     suspend fun descargarDocumento(id: Long) = repositorio.descargarDocumento(tokenActivo(), id)
 
     fun limpiarMensaje() {
-        estado = estado.copy(mensaje = "")
+        estado = estado.copy(mensaje = "", mensajeEsExito = false)
+    }
+
+    private fun mostrarError(mensaje: String) {
+        estado = estado.copy(mensaje = mensaje, mensajeEsExito = false)
     }
 
     private fun esTramitePropio(tramite: Tramite): Boolean {
@@ -210,7 +224,8 @@ class NotixViewModel(
     private fun actualizarTramite(tramite: Tramite, mensaje: String) {
         estado = estado.copy(
             tramites = (estado.tramites.filterNot { it.id == tramite.id } + tramite).sortedByDescending { it.id },
-            mensaje = mensaje
+            mensaje = mensaje,
+            mensajeEsExito = true
         )
     }
 

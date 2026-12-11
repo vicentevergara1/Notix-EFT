@@ -19,7 +19,10 @@ import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Test
+import retrofit2.HttpException
+import retrofit2.Response
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class NotixViewModelTest {
@@ -244,6 +247,27 @@ class NotixViewModelTest {
         runCurrent()
 
         coVerify(exactly = 0) { repository.reenviar(any(), any(), any(), any()) }
+    }
+
+    @Test fun unaSesionVencidaDevuelveAlInicioYQuitaElBorrador() = runTest(dispatcher) {
+        coEvery { repository.login("ana@test.cl", "Clave12345") } returns Sesion("jwt", persona)
+        coEvery { repository.tramites("jwt") } returns listOf(tramite)
+        coEvery { repository.feriados() } returns emptyList()
+        val vm = NotixViewModel(repository)
+        vm.login("ana@test.cl", "Clave12345")
+        runCurrent()
+        vm.seleccionarAdjunto(Adjunto("borrador.pdf", "JVBERi0="))
+        coEvery { repository.tramites("jwt") } throws HttpException(
+            Response.error<String>(401, "{}".toResponseBody())
+        )
+
+        vm.cargarDatos()
+        runCurrent()
+
+        assertNull(vm.estado.usuario)
+        assertNull(vm.borradorAdjunto)
+        assertTrue(vm.estado.tramites.isEmpty())
+        assertTrue(vm.estado.mensaje.contains("sesión venció"))
     }
 
     @Test fun errorAlConsultarNoSePresentaComoExito() = runTest(dispatcher) {

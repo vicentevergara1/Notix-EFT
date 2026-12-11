@@ -20,11 +20,13 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -36,12 +38,14 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.OutlinedCard
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -86,6 +90,8 @@ private fun Panel(vm: NotixViewModel, usuario: Usuario) {
     var destino by rememberSaveable(usuario.id) { mutableStateOf(Destino.TRAMITES) }
     var tramiteId by rememberSaveable(usuario.id) { mutableStateOf<Long?>(null) }
     var formulario by rememberSaveable(usuario.id) { mutableStateOf<Long?>(null) }
+    var filtro by rememberSaveable(usuario.id) { mutableStateOf("Todos") }
+    var consulta by rememberSaveable(usuario.id) { mutableStateOf("") }
 
     fun seleccionarDestino(nuevo: Destino) {
         vm.limpiarMensaje()
@@ -96,6 +102,25 @@ private fun Panel(vm: NotixViewModel, usuario: Usuario) {
         vm.seleccionarAdjunto(null)
         tramiteId = null
         formulario = id
+    }
+
+    val idFormulario = formulario
+    if (idFormulario != null) {
+        val tramite = estado.tramites.firstOrNull { it.id == idFormulario }
+        if (idFormulario == 0L || tramite != null) {
+            FormularioTramite(
+                vm, tramite,
+                onCerrar = { formulario = null; vm.seleccionarAdjunto(null); vm.limpiarMensaje() },
+                onEnviar = {
+                    formulario = null
+                    vm.seleccionarAdjunto(null)
+                    destino = Destino.TRAMITES
+                    filtro = "Todos"
+                    consulta = ""
+                }
+            )
+            return
+        }
     }
 
     BackHandler(enabled = destino != Destino.TRAMITES) { seleccionarDestino(Destino.TRAMITES) }
@@ -119,7 +144,9 @@ private fun Panel(vm: NotixViewModel, usuario: Usuario) {
                     val ancho = Modifier.widthIn(max = 940.dp).fillMaxWidth().fillMaxHeight()
                     when (destino) {
                         Destino.TRAMITES -> ListaTramites(
-                            estado, usuario, ancho, vm::cargarDatos, { editar(0L) },
+                            estado, usuario, ancho, filtro, consulta,
+                            onFiltro = { filtro = it }, onConsulta = { consulta = it },
+                            onActualizar = vm::cargarDatos, onCrear = { editar(0L) },
                             onAbrir = { vm.limpiarMensaje(); tramiteId = it.id }
                         )
                         Destino.ACTIVIDAD -> Actividad(estado, ancho, vm::cargarDatos) { id ->
@@ -149,15 +176,7 @@ private fun Panel(vm: NotixViewModel, usuario: Usuario) {
     estado.tramites.firstOrNull { it.id == tramiteId }?.let { tramite ->
         DetalleTramite(vm, usuario, tramite, onCerrar = { tramiteId = null }, onCorregir = { editar(tramite.id) })
     }
-    formulario?.let { id ->
-        val tramite = estado.tramites.firstOrNull { it.id == id }
-        if (id == 0L || tramite != null) {
-            FormularioTramite(vm, tramite) {
-                formulario = null
-                vm.seleccionarAdjunto(null)
-            }
-        }
-    }
+
 }
 
 @Composable
@@ -165,12 +184,17 @@ private fun ListaTramites(
     estado: EstadoPantalla,
     usuario: Usuario,
     modifier: Modifier,
+    filtro: String,
+    consulta: String,
+    onFiltro: (String) -> Unit,
+    onConsulta: (String) -> Unit,
     onActualizar: () -> Unit,
     onCrear: () -> Unit,
     onAbrir: (Tramite) -> Unit
 ) {
-    var filtro by rememberSaveable { mutableStateOf("Todos") }
-    val filtrados = estado.tramites.filter { filtro == "Todos" || it.estado == filtro }
+    val filtrados = remember(estado.tramites, filtro, consulta) {
+        filtrarTramites(estado.tramites, filtro, consulta)
+    }
     val notario = esNotario(usuario.tipo_usuario)
     LazyColumn(
         modifier = modifier,
@@ -203,7 +227,26 @@ private fun ListaTramites(
         }
         item {
             EncabezadoLista("Solicitudes", estado.cargando, onActualizar)
-            if (estado.mensaje.isNotBlank()) Mensaje(estado.mensaje)
+            if (estado.mensaje.isNotBlank()) Mensaje(estado.mensaje, estado.mensajeEsExito)
+        }
+        if (estado.tramites.isNotEmpty() || consulta.isNotEmpty()) {
+            item {
+                OutlinedTextField(
+                    value = consulta,
+                    onValueChange = onConsulta,
+                    label = { Text("Buscar trámite") },
+                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                    trailingIcon = if (consulta.isNotBlank()) {
+                        {
+                            IconButton(onClick = { onConsulta("") }) {
+                                Icon(Icons.Default.Close, contentDescription = "Limpiar búsqueda")
+                            }
+                        }
+                    } else null,
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
         }
         item {
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -211,14 +254,22 @@ private fun ListaTramites(
                     val cantidad = if (opcion == "Todos") estado.tramites.size else estado.tramites.count { it.estado == opcion }
                     FilterChip(
                         selected = filtro == opcion,
-                        onClick = { filtro = opcion },
+                        onClick = { onFiltro(opcion) },
                         label = { Text("$opcion · $cantidad") }
                     )
                 }
             }
         }
         if (filtrados.isEmpty() && !estado.cargando) {
-            item { Vacio("No hay trámites para el filtro seleccionado.") }
+            item {
+                val mensaje = when {
+                    consulta.isNotBlank() -> "No encontramos trámites con esa búsqueda."
+                    filtro != "Todos" -> "No hay trámites en este estado."
+                    notario -> "Aquí aparecerán las solicitudes recibidas."
+                    else -> "Aquí podrás seguir el estado de tu primera solicitud."
+                }
+                Vacio(mensaje)
+            }
         }
         items(filtrados, key = { it.id }) { tramite ->
             OutlinedCard(onClick = { onAbrir(tramite) }, modifier = Modifier.fillMaxWidth()) {
@@ -253,7 +304,7 @@ private fun Actividad(
     LazyColumn(modifier, contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item {
             EncabezadoLista("Actividad", estado.cargando, onActualizar)
-            if (estado.mensaje.isNotBlank()) Mensaje(estado.mensaje)
+            if (estado.mensaje.isNotBlank()) Mensaje(estado.mensaje, estado.mensajeEsExito)
         }
         if (movimientos.isEmpty() && !estado.cargando) {
             item { Vacio("Aquí aparecerán los cambios de estado de tus solicitudes.") }
@@ -343,8 +394,12 @@ internal fun EstadoTramite(estado: String) {
 }
 
 @Composable
-internal fun Mensaje(texto: String) {
-    Surface(color = FondoAlerta, contentColor = AlertaNotix, shape = RoundedCornerShape(12.dp)) {
+internal fun Mensaje(texto: String, exito: Boolean = false) {
+    Surface(
+        color = if (exito) MaterialTheme.colorScheme.primaryContainer else FondoAlerta,
+        contentColor = if (exito) VerdeNotix else AlertaNotix,
+        shape = RoundedCornerShape(12.dp)
+    ) {
         Text(texto, Modifier.fillMaxWidth().padding(12.dp), style = MaterialTheme.typography.bodyMedium)
     }
 }

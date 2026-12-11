@@ -1,19 +1,34 @@
 package com.duoc.notixnuevo.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -25,6 +40,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.duoc.notixnuevo.data.Tramite
 import com.duoc.notixnuevo.data.Usuario
@@ -33,7 +50,12 @@ import com.duoc.notixnuevo.viewmodel.esNotario
 import com.duoc.notixnuevo.viewmodel.esPersona
 
 @Composable
-internal fun FormularioTramite(vm: NotixViewModel, tramite: Tramite?, onCerrar: () -> Unit) {
+internal fun FormularioTramite(
+    vm: NotixViewModel,
+    tramite: Tramite?,
+    onCerrar: () -> Unit,
+    onEnviar: () -> Unit
+) {
     var tipo by rememberSaveable(tramite?.id) { mutableStateOf(tramite?.tipo_tramite.orEmpty()) }
     var descripcion by rememberSaveable(tramite?.id) { mutableStateOf(tramite?.descripcion.orEmpty()) }
     var leyendo by remember { mutableStateOf(false) }
@@ -41,54 +63,85 @@ internal fun FormularioTramite(vm: NotixViewModel, tramite: Tramite?, onCerrar: 
     val estado = vm.estado
     val adjunto = vm.borradorAdjunto
 
-    AlertDialog(
-        onDismissRequest = { if (!estado.cargando) onCerrar() },
-        title = { Text(if (tramite == null) "Nuevo trámite" else "Corregir solicitud #${tramite.id}") },
-        text = {
+    BackHandler { if (!estado.cargando) onCerrar() }
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+        Column(Modifier.widthIn(max = 690.dp).fillMaxSize().padding(horizontal = 16.dp)) {
+            Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = onCerrar, enabled = !estado.cargando) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Volver")
+                }
+                Text(
+                    if (tramite == null) "Nueva solicitud" else "Corregir solicitud #${tramite.id}",
+                    style = MaterialTheme.typography.titleLarge
+                )
+            }
             Column(
-                Modifier.verticalScroll(rememberScrollState()),
+                Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 tramite?.observacion?.let { Mensaje(it) }
+                Text(
+                    "Datos del trámite",
+                    style = MaterialTheme.typography.headlineMedium,
+                    fontFamily = FontFamily.Serif
+                )
                 OutlinedTextField(
                     tipo, { tipo = it.take(255) }, label = { Text("Tipo de trámite") },
                     enabled = tramite == null && !estado.cargando,
                     singleLine = true, modifier = Modifier.fillMaxWidth()
                 )
+                if (tramite == null) {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(listOf("Poder simple", "Declaración jurada", "Autorización")) { formato ->
+                            FilterChip(
+                                selected = formato == tipo,
+                                onClick = { tipo = formato },
+                                enabled = !estado.cargando,
+                                label = { Text(formato) }
+                            )
+                        }
+                    }
+                }
                 OutlinedTextField(
                     descripcion, { descripcion = it.take(2000) }, label = { Text("Descripción") },
                     enabled = !estado.cargando,
                     minLines = 3, maxLines = 6, modifier = Modifier.fillMaxWidth()
                 )
-                Text("Adjunta un PDF de hasta 5 MB.", style = MaterialTheme.typography.bodyMedium)
-                SelectorPdf(
-                    nombre = adjunto?.nombre,
-                    habilitado = !leyendo && !estado.cargando,
-                    onLeer = { leyendo = it },
-                    onSeleccionado = { vm.seleccionarAdjunto(it); errorPdf = null },
-                    onError = { errorPdf = it }
-                )
+                Surface(color = MaterialTheme.colorScheme.surface, shape = RoundedCornerShape(18.dp)) {
+                    Column(
+                        Modifier.fillMaxWidth().padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text("Documento de respaldo", fontWeight = FontWeight.SemiBold)
+                        Text("Formato PDF · hasta 5 MB", style = MaterialTheme.typography.bodyMedium)
+                        SelectorPdf(
+                            nombre = adjunto?.nombre,
+                            habilitado = !leyendo && !estado.cargando,
+                            onLeer = { leyendo = it },
+                            onSeleccionado = { vm.seleccionarAdjunto(it); errorPdf = null },
+                            onError = { errorPdf = it }
+                        )
+                    }
+                }
                 errorPdf?.let { Mensaje(it) }
-                if (estado.mensaje.isNotBlank()) Mensaje(estado.mensaje)
+                if (estado.mensaje.isNotBlank()) Mensaje(estado.mensaje, estado.mensajeEsExito)
                 if (leyendo || estado.cargando) LinearProgressIndicator(Modifier.fillMaxWidth())
             }
-        },
-        confirmButton = {
             Button(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp).heightIn(min = 48.dp),
                 enabled = !leyendo && !estado.cargando,
                 onClick = {
                     if (adjunto == null) {
                         errorPdf = "Selecciona el PDF para enviar la solicitud."
                     } else if (tramite == null) {
-                        vm.crearTramite(tipo, descripcion, adjunto, onCerrar)
+                        vm.crearTramite(tipo, descripcion, adjunto, onEnviar)
                     } else {
-                        vm.reenviarTramite(tramite, descripcion, adjunto, onCerrar)
+                        vm.reenviarTramite(tramite, descripcion, adjunto, onEnviar)
                     }
                 }
             ) { Text(if (tramite == null) "Enviar solicitud" else "Reenviar solicitud") }
-        },
-        dismissButton = { TextButton(onClick = onCerrar, enabled = !estado.cargando) { Text("Cancelar") } }
-    )
+        }
+    }
 }
 
 private enum class Accion { VER, DEVOLVER, ELIMINAR }
