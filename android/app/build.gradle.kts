@@ -1,3 +1,4 @@
+import java.net.URI
 import org.gradle.testing.jacoco.plugins.JacocoTaskExtension
 import org.gradle.testing.jacoco.tasks.JacocoReport
 
@@ -6,6 +7,16 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
     jacoco
 }
+fun apiUrl(clave: String): String {
+    val valor = providers.gradleProperty(clave).orNull?.trim().orEmpty()
+    if (valor.isEmpty()) return ""
+    val url = URI(valor)
+    require(url.scheme in listOf("http", "https") && url.host != null &&
+        url.userInfo == null && url.query == null && url.fragment == null
+    ) { "$clave debe ser una URL HTTP o HTTPS sin credenciales, consulta ni fragmento." }
+    return valor.trimEnd('/') + "/"
+}
+
 android {
     namespace = "com.duoc.notixnuevo"
     compileSdk = 36
@@ -15,8 +26,13 @@ android {
         targetSdk = 35
         versionCode = 1
         versionName = "1.0"
+        buildConfigField("String", "USUARIOS_URL", "\"${apiUrl("notix.usuariosUrl")}\"")
+        buildConfigField("String", "TRAMITES_URL", "\"${apiUrl("notix.tramitesUrl")}\"")
     }
-    buildFeatures { compose = true }
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
     // Firma release: usa variables de entorno privadas, nunca claves en Git.
     val keystore = providers.environmentVariable("NOTIX_KEYSTORE").orNull
     val storePass = providers.environmentVariable("NOTIX_STORE_PASSWORD").orNull
@@ -42,6 +58,7 @@ dependencies {
     implementation("androidx.activity:activity-compose:1.13.0")
     implementation("androidx.activity:activity-ktx:1.13.0")
     implementation("androidx.compose.material3:material3")
+    implementation("androidx.compose.material:material-icons-core")
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.foundation:foundation")
     implementation("androidx.lifecycle:lifecycle-viewmodel-ktx:2.10.0")

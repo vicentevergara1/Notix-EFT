@@ -5,11 +5,16 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.duoc.notixnuevo.data.Adjunto
 import com.duoc.notixnuevo.data.Feriado
 import com.duoc.notixnuevo.data.NotixRepository
 import com.duoc.notixnuevo.data.Sesion
 import com.duoc.notixnuevo.data.Tramite
 import com.duoc.notixnuevo.data.Usuario
+import com.google.gson.JsonParser
+import java.io.IOException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import retrofit2.HttpException
 
@@ -18,7 +23,9 @@ data class EstadoPantalla(
     val mensaje: String = "",
     val usuario: Usuario? = null,
     val tramites: List<Tramite> = emptyList(),
-    val feriados: List<Feriado> = emptyList()
+    val feriados: List<Feriado> = emptyList(),
+    val cargandoFeriados: Boolean = false,
+    val errorFeriados: String? = null
 )
 
 class NotixViewModel(
@@ -27,19 +34,26 @@ class NotixViewModel(
     var estado by mutableStateOf(EstadoPantalla())
         private set
 
-    // El token vive solo en memoria; al cerrar la app hay que iniciar sesion otra vez.
+    var borradorAdjunto by mutableStateOf<Adjunto?>(null)
+        private set
+
+    fun seleccionarAdjunto(adjunto: Adjunto?) {
+        borradorAdjunto = adjunto
+    }
+
     private var token: String? = null
+    private var consultaFeriados: Job? = null
 
     private fun ejecutar(accion: suspend () -> Unit) {
         if (estado.cargando) return
+        estado = estado.copy(cargando = true, mensaje = "")
         viewModelScope.launch {
-            estado = estado.copy(cargando = true, mensaje = "")
             try {
                 accion()
+            } catch (error: CancellationException) {
+                throw error
             } catch (error: Exception) {
-                val detalle = if (error is HttpException) "HTTP " + error.code()
-                    else error.message ?: "Sin detalle"
-                estado = estado.copy(mensaje = "No se pudo completar la operacion: $detalle")
+                estado = estado.copy(mensaje = mensajeDeError(error))
             } finally {
                 estado = estado.copy(cargando = false)
             }
@@ -47,17 +61,10 @@ class NotixViewModel(
     }
 
     private suspend fun iniciar(sesion: Sesion) {
-        // El login no se da por completado si la API de tramites falla.
         val tramites = repositorio.tramites(sesion.token)
-        val feriados = runCatching { repositorio.feriados() }
         token = sesion.token
-        estado = EstadoPantalla(
-            usuario = sesion.usuario,
-            tramites = tramites,
-            feriados = feriados.getOrDefault(emptyList()),
-            mensaje = if (feriados.isFailure) "Sesion iniciada; feriados no disponibles"
-                else "Sesion iniciada"
-        )
+        estado = EstadoPantalla(cargando = true, usuario = sesion.usuario, tramites = tramites)
+        cargarFeriados()
     }
 
     fun login(correo: String, password: String) {
@@ -78,27 +85,43 @@ class NotixViewModel(
 
     fun salir() {
         if (estado.cargando) return
+        consultaFeriados?.cancel()
         token = null
-        estado = EstadoPantalla(mensaje = "Sesion cerrada")
+        borradorAdjunto = null
+        estado = EstadoPantalla()
     }
 
-    private fun tokenActivo(): String = requireNotNull(token) { "Inicia sesion nuevamente." }
+    private fun tokenActivo(): String = requireNotNull(token) { "Inicia sesión nuevamente." }
 
     fun cargarDatos() = ejecutar {
-        val t = tokenActivo()
-        val lista = repositorio.tramites(t)
-        val feriados = runCatching { repositorio.feriados() }
-        estado = estado.copy(
-            tramites = lista,
-            feriados = feriados.getOrDefault(estado.feriados),
-            mensaje = if (feriados.isFailure) "Tramites actualizados; feriados no disponibles"
-                else "Datos actualizados"
-        )
+        val lista = repositorio.tramites(tokenActivo())
+        estado = estado.copy(tramites = lista, mensaje = "Datos actualizados")
     }
 
-    fun crearTramite(tipo: String, descripcion: String) {
+    fun cargarFeriados() {
+        if (estado.cargandoFeriados || token == null) return
+        estado = estado.copy(cargandoFeriados = true, errorFeriados = null)
+        consultaFeriados = viewModelScope.launch {
+            try {
+                estado = estado.copy(feriados = repositorio.feriados())
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                estado = estado.copy(errorFeriados = "Los feriados no están disponibles. Puedes reintentar.")
+            } finally {
+                estado = estado.copy(cargandoFeriados = false)
+            }
+        }
+    }
+
+    fun crearTramite(
+        tipo: String,
+        descripcion: String,
+        documento: Adjunto? = null,
+        alGuardar: () -> Unit = {}
+    ) {
         if (!esPersona(estado.usuario?.tipo_usuario.orEmpty())) {
-            estado = estado.copy(mensaje = "Solo una Persona puede crear un tramite.")
+            estado = estado.copy(mensaje = "Solo una cuenta Persona puede crear un trámite.")
             return
         }
         validarTramite(tipo, descripcion)?.let {
@@ -106,43 +129,107 @@ class NotixViewModel(
             return
         }
         ejecutar {
-            val t = tokenActivo()
-            repositorio.crear(t, tipo, descripcion)
-            estado = estado.copy(tramites = repositorio.tramites(t), mensaje = "Tramite enviado")
+            val creado = repositorio.crear(tokenActivo(), tipo, descripcion, documento)
+            actualizarTramite(creado, "Tramite enviado")
+            alGuardar()
         }
     }
 
-    fun resolverTramite(id: Long, nuevoEstado: String, observacion: String) {
+    fun resolverTramite(
+        id: Long,
+        nuevoEstado: String,
+        observacion: String,
+        legibilidadConfirmada: Boolean = false,
+        alGuardar: () -> Unit = {}
+    ) {
         if (!esNotario(estado.usuario?.tipo_usuario.orEmpty())) {
-            estado = estado.copy(mensaje = "Solo el Notario puede revisar tramites.")
+            estado = estado.copy(mensaje = "Solo el notario puede revisar trámites.")
             return
         }
         if (nuevoEstado != "Aprobado" && nuevoEstado != "Devuelto") {
-            estado = estado.copy(mensaje = "Estado no permitido")
+            estado = estado.copy(mensaje = "Estado no permitido.")
             return
         }
         if (nuevoEstado == "Devuelto" && observacion.isBlank()) {
-            estado = estado.copy(mensaje = "Escribe una observacion para devolver el tramite.")
+            estado = estado.copy(mensaje = "Escribe una observacion para devolver el trámite.")
             return
         }
         ejecutar {
-            val t = tokenActivo()
-            repositorio.resolver(t, id, nuevoEstado,
-                if (nuevoEstado == "Devuelto") observacion else null)
-            estado = estado.copy(tramites = repositorio.tramites(t), mensaje = "Revision guardada")
+            val actualizado = repositorio.resolver(
+                tokenActivo(), id, nuevoEstado,
+                observacion.takeIf { nuevoEstado == "Devuelto" },
+                legibilidadConfirmada
+            )
+            actualizarTramite(actualizado, "Revisión guardada")
+            alGuardar()
         }
     }
 
-    fun eliminarTramite(tramite: Tramite) {
-        val u = estado.usuario
-        if (u == null || !esPersona(u.tipo_usuario) || tramite.usuario_id != u.id) {
-            estado = estado.copy(mensaje = "No puedes eliminar este tramite.")
+    fun reenviarTramite(tramite: Tramite, descripcion: String, documento: Adjunto, alGuardar: () -> Unit) {
+        if (!esTramitePropio(tramite) || tramite.estado != "Devuelto") {
+            estado = estado.copy(mensaje = "Selecciona un trámite devuelto de tu cuenta.")
+            return
+        }
+        validarTramite(tramite.tipo_tramite, descripcion)?.let {
+            estado = estado.copy(mensaje = it)
             return
         }
         ejecutar {
-            val t = tokenActivo()
-            repositorio.eliminar(t, tramite.id)
-            estado = estado.copy(tramites = repositorio.tramites(t), mensaje = "Tramite eliminado")
+            val actualizado = repositorio.reenviar(tokenActivo(), tramite.id, descripcion, documento)
+            actualizarTramite(actualizado, "Trámite reenviado")
+            alGuardar()
         }
+    }
+
+    fun eliminarTramite(tramite: Tramite, alEliminar: () -> Unit = {}) {
+        if (!esTramitePropio(tramite)) {
+            estado = estado.copy(mensaje = "No puedes eliminar este trámite.")
+            return
+        }
+        ejecutar {
+            repositorio.eliminar(tokenActivo(), tramite.id)
+            estado = estado.copy(
+                tramites = estado.tramites.filterNot { it.id == tramite.id },
+                mensaje = "Tramite eliminado"
+            )
+            alEliminar()
+        }
+    }
+
+    suspend fun descargarDocumento(id: Long) = repositorio.descargarDocumento(tokenActivo(), id)
+
+    fun limpiarMensaje() {
+        estado = estado.copy(mensaje = "")
+    }
+
+    private fun esTramitePropio(tramite: Tramite): Boolean {
+        val usuario = estado.usuario ?: return false
+        return esPersona(usuario.tipo_usuario) && tramite.usuario_id == usuario.id
+    }
+
+    private fun actualizarTramite(tramite: Tramite, mensaje: String) {
+        estado = estado.copy(
+            tramites = (estado.tramites.filterNot { it.id == tramite.id } + tramite).sortedByDescending { it.id },
+            mensaje = mensaje
+        )
+    }
+
+    private fun mensajeDeError(error: Exception): String {
+        if (error is IOException) return "Sin conexión con el servicio. Revisa la conexión y vuelve a intentar."
+        if (error is HttpException) {
+            val detalle = runCatching {
+                error.response()?.errorBody()?.use { body ->
+                    JsonParser.parseString(body.string()).asJsonObject.get("detail")?.asString
+                }
+            }.getOrNull()
+            if (!detalle.isNullOrBlank()) return detalle
+            return when (error.code()) {
+                401 -> "Credenciales inválidas o sesión vencida. Inicia sesión para continuar."
+                403 -> "Tu cuenta no tiene permiso para esta acción."
+                409 -> "La solicitud cambió. Actualiza los trámites y vuelve a intentar."
+                else -> "El servicio respondió con un error (HTTP ${error.code()})."
+            }
+        }
+        return error.message ?: "No se pudo completar la operación."
     }
 }

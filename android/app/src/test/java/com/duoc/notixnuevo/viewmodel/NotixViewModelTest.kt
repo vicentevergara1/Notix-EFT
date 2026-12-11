@@ -1,5 +1,6 @@
 package com.duoc.notixnuevo.viewmodel
 
+import com.duoc.notixnuevo.data.Adjunto
 import com.duoc.notixnuevo.data.Feriado
 import com.duoc.notixnuevo.data.NotixRepository
 import com.duoc.notixnuevo.data.Sesion
@@ -208,6 +209,41 @@ class NotixViewModelTest {
         runCurrent()
         coVerify(exactly = 2) { repository.tramites("jwt") }
         assertEquals("Datos actualizados", vm.estado.mensaje)
+    }
+
+    @Test fun reenviaElPdfYActualizaLaListaConLaRespuesta() = runTest(dispatcher) {
+        val devuelto = tramite.copy(estado = "Devuelto")
+        val adjunto = Adjunto("corregido.pdf", "JVBERi0=")
+        val actualizado = tramite.copy(descripcion = "Gestión corregida", documento_nombre = adjunto.nombre)
+        coEvery { repository.login("ana@test.cl", "Clave12345") } returns Sesion("jwt", persona)
+        coEvery { repository.tramites("jwt") } returns listOf(devuelto)
+        coEvery { repository.feriados() } returns emptyList()
+        coEvery { repository.reenviar("jwt", 10, "Gestión corregida", adjunto) } returns actualizado
+        val vm = NotixViewModel(repository)
+        vm.login("ana@test.cl", "Clave12345")
+        runCurrent()
+
+        var completo = false
+        vm.reenviarTramite(devuelto, "Gestión corregida", adjunto) { completo = true }
+        runCurrent()
+
+        assertTrue(completo)
+        assertEquals(listOf(actualizado), vm.estado.tramites)
+        coVerify(exactly = 1) { repository.tramites("jwt") }
+    }
+
+    @Test fun reenviarNoPermiteModificarUnTramiteAjeno() = runTest(dispatcher) {
+        coEvery { repository.login("ana@test.cl", "Clave12345") } returns Sesion("jwt", persona)
+        coEvery { repository.tramites("jwt") } returns emptyList()
+        coEvery { repository.feriados() } returns emptyList()
+        val vm = NotixViewModel(repository)
+        vm.login("ana@test.cl", "Clave12345")
+        runCurrent()
+
+        vm.reenviarTramite(tramite.copy(usuario_id = 12, estado = "Devuelto"), "Otra", Adjunto("p.pdf", "JVBERi0=")) {}
+        runCurrent()
+
+        coVerify(exactly = 0) { repository.reenviar(any(), any(), any(), any()) }
     }
 
     @Test fun errorAlConsultarNoSePresentaComoExito() = runTest(dispatcher) {
